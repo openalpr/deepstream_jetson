@@ -273,6 +273,8 @@ gst_dsexample_start (GstBaseTransform * btrans)
 
   /* Algorithm specific initializations and resource allocation. */
   dsexample->dsexamplelib_ctx = DsOpenalprCtx_Init (&init_params);
+  if (!dsexample->dsexamplelib_ctx)
+    goto error;
 
   /* Create a scratch buffer to scale frames or crop and scale objects. In case
    * of full frame processing, even if color conversion and scaling is not
@@ -295,6 +297,10 @@ gst_dsexample_start (GstBaseTransform * btrans)
 
   return TRUE;
 error:
+  if (dsexample->cached_results)
+    delete dsexample->cached_results;
+  if (dsexample->cvmat)
+    delete dsexample->cvmat;
   if (dsexample->conv_dmabuf_fd)
     NvBufferDestroy (dsexample->conv_dmabuf_fd);
   if (dsexample->dsexamplelib_ctx)
@@ -415,7 +421,7 @@ get_converted_mat (GstDsExample * dsexample, int in_dmabuf_fd,
   in_mat =
       Mat (dsexample->processing_height, dsexample->processing_width,
       CV_8UC4, mapped_ptr, buf_params.pitch[0]);
-  cvtColor (in_mat, out_mat, CV_RGBA2BGR);
+  cvtColor (in_mat, out_mat, cv::COLOR_RGBA2BGR);
 
   // To use the converted buffer in CUDA, create an EGLImage and then use
   // CUDA-EGL interop APIs
@@ -615,7 +621,12 @@ gst_dsexample_transform_ip (GstBaseTransform * btrans, GstBuffer * inbuf)
         // Dequeue the output
         DsOpenalprOutput *output = DsOpenalpr_DequeueOutput (dsexample->dsexamplelib_ctx);
 
-        assert(batch.size() == output->frame_results.size());
+        if (batch.size() != output->frame_results.size()) {
+          GST_WARNING ("batch size (%lu) != frame_results size (%lu), skipping",
+                       batch.size(), output->frame_results.size());
+          DsOpenalpr_FreeOutput (output);
+          continue;
+        }
         // Attach labels for the objects
         for (guint frame = 0; frame < batch.size(); ++frame) {
           guint ix_rect = batch[frame];
@@ -796,7 +807,8 @@ attach_metadata_object (GstDsExample * dsexample, ROIMeta_Params * roi_meta,
   // information to LabelInfo
   roi_meta->has_new_info = TRUE;
 
-  strcpy (roi_meta->label_info[dsexample->unique_id].str_label, LP.c_str());
+  g_strlcpy (roi_meta->label_info[dsexample->unique_id].str_label, LP.c_str(),
+             sizeof(roi_meta->label_info[dsexample->unique_id].str_label));
   // is_str_label should be set to TRUE indicating that above str_label field is
   // valid
   roi_meta->label_info[dsexample->unique_id].is_str_label = 1;
